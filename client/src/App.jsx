@@ -4,6 +4,7 @@ import { useAuth } from './AuthContext';
 import { db } from './firebase';
 import { collection, addDoc, serverTimestamp, doc, getDoc, setDoc } from 'firebase/firestore';
 import Chatbot from './Chatbot';
+import HealthProfile from './HealthProfile';
 
 /* ─── DATA ─── */
 const AQI_STATES = [
@@ -960,11 +961,65 @@ function BreatheAIDashboard() {
   const [usingGeo, setUsingGeo] = useState(false);
   const [time, setTime] = useState(new Date());
   const [animKey, setAnimKey] = useState(0);
-  // Per-session flag — resets to false on each login, prevents duplicate alerts
-  const alertSentRef = useRef(false);
 
-  // Reset alert flag whenever user changes (new login)
-  useEffect(() => { alertSentRef.current = false; }, [user]);
+  // Health profile state
+  const [healthProfile, setHealthProfile] = useState(null);
+  const [showHealthPopup, setShowHealthPopup] = useState(false);
+  const [profileChecked, setProfileChecked] = useState(false);
+
+  // Per-session flags
+  const alertSentRef = useRef(false);
+  const profileReadyRef = useRef(false); // true after popup is dismissed (save or skip)
+  const healthProfileRef = useRef(null); // always-current health data for alert calls
+
+  // Reset flags whenever user changes (new login)
+  useEffect(() => {
+    alertSentRef.current = false;
+    profileReadyRef.current = false;
+  }, [user]);
+
+  // Load health profile from Firestore on login — always show popup on new session
+  useEffect(() => {
+    if (!user?.uid) return;
+    (async () => {
+      try {
+        const snap = await getDoc(doc(db, 'users', user.uid, 'profile', 'health'));
+        if (snap.exists()) {
+          setHealthProfile(snap.data());
+          healthProfileRef.current = snap.data();
+        }
+      } catch (e) {
+        console.error('Error loading health profile:', e);
+      }
+      // Always show popup on login so user can update or skip
+      setShowHealthPopup(true);
+      setProfileChecked(true);
+    })();
+  }, [user]);
+
+  // Handler for when health popup is completed (save) or skipped (null)
+  const handleHealthComplete = async (data) => {
+    if (data && user?.uid) {
+      try {
+        await setDoc(doc(db, 'users', user.uid, 'profile', 'health'), {
+          ...data,
+          updatedAt: serverTimestamp(),
+        });
+        setHealthProfile(data);
+        healthProfileRef.current = data; // update ref IMMEDIATELY
+      } catch (e) { console.error('Error saving health profile:', e); }
+    }
+    setShowHealthPopup(false);
+    profileReadyRef.current = true;
+    // Trigger geo-based alert now that popup is dismissed
+    if (navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => fetchByCoords(pos.coords.latitude, pos.coords.longitude),
+        () => { },
+        { enableHighAccuracy: true, timeout: 8000, maximumAge: 60000 }
+      );
+    }
+  };
 
   const fetchData = useCallback(async (targetCity) => {
     const c = targetCity || city;
@@ -1026,7 +1081,7 @@ function BreatheAIDashboard() {
       // AQI email alert — fires on every login (once per session)
       try {
         const computedAqi = Math.round(calcAQIfromPM25(a.list?.[0]?.components?.pm2_5 || 0));
-        if (user?.uid && user?.email && computedAqi > 80 && !alertSentRef.current) {
+        if (user?.uid && user?.email && computedAqi > 80 && !alertSentRef.current && profileReadyRef.current) {
           alertSentRef.current = true; // mark sent for this session
           const AQI_LABELS = [
             { min: 301, label: "Hazardous" },
@@ -1050,6 +1105,7 @@ function BreatheAIDashboard() {
               temp: w.main?.temp != null ? Math.round(w.main.temp) : null,
               humidity: w.main?.humidity ?? null,
               wind: w.wind?.speed ?? null,
+              healthProfile: healthProfileRef.current || null,
             }),
           });
           if (alertRes.ok) console.log('✅ AQI alert email sent on login to', user.email);
@@ -1232,6 +1288,7 @@ function BreatheAIDashboard() {
           )}
         </div>
       </div>
+      {showHealthPopup && <HealthProfile onComplete={handleHealthComplete} existingProfile={healthProfile} />}
       <Chatbot context={{
         city: `${cityName}, ${country}`,
         aqi: computedAQI,
@@ -1252,6 +1309,7 @@ function BreatheAIDashboard() {
         o3: airData?.o3 ?? null,
         nh3: airData?.nh3 ?? null,
         dewPoint: weatherData ? calcDewPoint(weatherData.main?.temp, weatherData.main?.humidity) : null,
+        healthProfile: healthProfile || null,
       }} />
     </>
   );
