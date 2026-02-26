@@ -1,4 +1,9 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import Login from './Login';
+import { useAuth } from './AuthContext';
+import { db } from './firebase';
+import { collection, addDoc, serverTimestamp, doc, getDoc, setDoc } from 'firebase/firestore';
+import Chatbot from './Chatbot';
 
 /* ─── DATA ─── */
 const AQI_STATES = [
@@ -55,6 +60,9 @@ const DEFAULT_CITY = "Mumbai,IN";
 const WEATHER_URL = (city) => `/api/weather/${encodeURIComponent(city)}`;
 const AIR_URL = (city) => `/api/air/${encodeURIComponent(city)}`;
 const FORECAST_URL = (city) => `/api/forecast/${encodeURIComponent(city)}`;
+const WEATHER_COORD_URL = (lat, lon) => `/api/weather/coords/${lat}/${lon}`;
+const AIR_COORD_URL = (lat, lon) => `/api/air/coords/${lat}/${lon}`;
+const FORECAST_COORD_URL = (lat, lon) => `/api/forecast/coords/${lat}/${lon}`;
 
 function calcDewPoint(t, rh) {
   const a = 17.27, b = 237.7;
@@ -126,6 +134,11 @@ const PinIcon = ({ size = 14 }) => (
 const SensorIcon = () => (
   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
     <rect x="3" y="3" width="18" height="18" rx="4" /><circle cx="12" cy="12" r="3" /><path d="M12 3v3m0 12v3M3 12h3m12 0h3" />
+  </svg>
+);
+const CrosshairIcon = ({ size = 16 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+    <circle cx="12" cy="12" r="10" /><circle cx="12" cy="12" r="4" /><line x1="12" y1="2" x2="12" y2="6" /><line x1="12" y1="18" x2="12" y2="22" /><line x1="2" y1="12" x2="6" y2="12" /><line x1="18" y1="12" x2="22" y2="12" />
   </svg>
 );
 const ChevronDown = () => (
@@ -375,7 +388,7 @@ function HeroBgLayers({ bgType }) {
 }
 
 /* ─── HEADER ─── */
-function Header({ time, view, setView, alertsOpen, setAlertsOpen, city, onSearch }) {
+function Header({ time, view, setView, alertsOpen, setAlertsOpen, city, onSearch, user, onLogout, onLocate, isLocating }) {
   const fmt = time.toLocaleDateString("en-GB", { day: "2-digit", month: "short" });
   const hrs = time.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false });
   const [searchVal, setSearchVal] = useState("");
@@ -398,6 +411,11 @@ function Header({ time, view, setView, alertsOpen, setAlertsOpen, city, onSearch
             style={{ fontFamily: "'DM Sans',sans-serif", fontSize: 13, color: "#fff", background: "transparent", border: "none", padding: "5px 10px", width: 180, outline: "none" }} />
           <button type="submit" style={{ background: "rgba(74,222,170,0.25)", border: "1px solid rgba(74,222,170,0.40)", borderRadius: 8, padding: "5px 12px", cursor: "pointer", color: "#4ADEAA", fontFamily: "'DM Sans'", fontSize: 11, fontWeight: 600, whiteSpace: "nowrap" }}>Go</button>
         </form>
+        <button className="nav-icon" onClick={onLocate} title="Use my location" disabled={isLocating}
+          style={{ display: "flex", alignItems: "center", gap: 4, background: isLocating ? "rgba(74,222,170,0.12)" : "none", border: isLocating ? "1px solid rgba(74,222,170,0.30)" : "1px solid transparent", borderRadius: 8, padding: "4px 10px", cursor: "pointer", color: isLocating ? "#4ADEAA" : "#fff", fontFamily: "'DM Sans'", fontSize: 11, fontWeight: 600, transition: "all .25s" }}>
+          <CrosshairIcon size={14} />
+          <span>{isLocating ? "Locating…" : "My Location"}</span>
+        </button>
         <button className={`nav-icon ${view === "analytics" ? "active" : ""}`} onClick={() => setView("analytics")} title="Analytics"><ChartIcon /></button>
         <button className={`nav-icon ${alertsOpen ? "active" : ""}`} onClick={() => setAlertsOpen(o => !o)} title="Alerts" style={{ position: "relative" }}>
           <BellIcon /><span style={{ position: "absolute", top: 2, right: 2, width: 7, height: 7, borderRadius: "50%", background: "#EF4444" }} />
@@ -408,12 +426,18 @@ function Header({ time, view, setView, alertsOpen, setAlertsOpen, city, onSearch
         <div style={{ display: "flex", alignItems: "center", gap: 4 }}><PinIcon size={12} /><span style={{ fontFamily: "'DM Sans'", fontSize: 12, color: "rgba(255,255,255,0.6)" }}>{city}</span></div>
         <span style={{ fontFamily: "'DM Sans',sans-serif", fontWeight: 400, fontSize: 13, color: "rgba(255,255,255,0.6)" }}>{fmt} | {hrs}</span>
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <div style={{ width: 32, height: 32, borderRadius: "50%", border: "2px solid rgba(255,255,255,0.3)", background: "linear-gradient(135deg, #667eea, #764ba2)", display: "flex", alignItems: "center", justifyContent: "center", fontFamily: "'Syne',sans-serif", fontWeight: 700, fontSize: 12, color: "#fff" }}>SR</div>
+          {user?.photoURL ? (
+            <img src={user.photoURL} alt="" style={{ width: 32, height: 32, borderRadius: "50%", border: "2px solid rgba(255,255,255,0.3)", objectFit: "cover" }} />
+          ) : (
+            <div style={{ width: 32, height: 32, borderRadius: "50%", border: "2px solid rgba(255,255,255,0.3)", background: "linear-gradient(135deg, #667eea, #764ba2)", display: "flex", alignItems: "center", justifyContent: "center", fontFamily: "'Syne',sans-serif", fontWeight: 700, fontSize: 12, color: "#fff" }}>
+              {(user?.displayName || user?.email || "U").charAt(0).toUpperCase()}
+            </div>
+          )}
           <div>
-            <div style={{ fontFamily: "'DM Sans',sans-serif", fontWeight: 500, fontSize: 13, color: "#fff" }}>Sam Ross</div>
-            <div style={{ fontFamily: "'DM Sans',sans-serif", fontWeight: 400, fontSize: 11, color: "rgba(255,255,255,0.5)" }}>Patient</div>
+            <div style={{ fontFamily: "'DM Sans',sans-serif", fontWeight: 500, fontSize: 13, color: "#fff" }}>{user?.displayName || user?.email?.split("@")[0] || "User"}</div>
+            <div style={{ fontFamily: "'DM Sans',sans-serif", fontWeight: 400, fontSize: 11, color: "rgba(255,255,255,0.5)" }}>{user?.email || ""}</div>
           </div>
-          <ChevronDown />
+          <button onClick={onLogout} title="Sign out" style={{ background: "rgba(239,68,68,0.15)", border: "1px solid rgba(239,68,68,0.25)", borderRadius: 8, padding: "4px 10px", cursor: "pointer", color: "#EF4444", fontFamily: "'DM Sans'", fontSize: 10, fontWeight: 600 }}>Logout</button>
         </div>
       </div>
     </div>
@@ -921,6 +945,9 @@ function AnalyticsPanel() {
 
 /* ─── MAIN DASHBOARD ─── */
 function BreatheAIDashboard() {
+  const { user, logout } = useAuth();
+
+  if (!user) return <Login />;
   const [city, setCity] = useState(DEFAULT_CITY);
   const [weatherData, setWeatherData] = useState(null);
   const [airData, setAirData] = useState(null);
@@ -929,8 +956,15 @@ function BreatheAIDashboard() {
   const [loading, setLoading] = useState(true);
   const [view, setView] = useState("personal");
   const [alertsOpen, setAlertsOpen] = useState(false);
+  const [isLocating, setIsLocating] = useState(false);
+  const [usingGeo, setUsingGeo] = useState(false);
   const [time, setTime] = useState(new Date());
   const [animKey, setAnimKey] = useState(0);
+  // Per-session flag — resets to false on each login, prevents duplicate alerts
+  const alertSentRef = useRef(false);
+
+  // Reset alert flag whenever user changes (new login)
+  useEffect(() => { alertSentRef.current = false; }, [user]);
 
   const fetchData = useCallback(async (targetCity) => {
     const c = targetCity || city;
@@ -944,19 +978,133 @@ function BreatheAIDashboard() {
       if (w.main) { setPrevPressure(p => weatherData?.main?.pressure || p); setWeatherData(w); }
       if (a.list?.[0]) setAirData(a.list[0].components);
       if (f.list) setForecastData(f.list);
-      // Save search history to MongoDB
+      // Save search history to Firestore
       try {
         const pm = a.list?.[0]?.components?.pm2_5 || 0;
-        fetch('/api/search', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ city: w.name || c, country: w.sys?.country || '', lat: w.coord?.lat, lon: w.coord?.lon, aqi: Math.round(calcAQIfromPM25(pm)), temp: w.main?.temp }) });
-      } catch (_) { }
+        if (user?.uid) {
+          addDoc(collection(db, 'users', user.uid, 'searchHistory'), {
+            city: w.name || c, country: w.sys?.country || '',
+            lat: w.coord?.lat, lon: w.coord?.lon,
+            aqi: Math.round(calcAQIfromPM25(pm)), temp: w.main?.temp,
+            searchedAt: serverTimestamp()
+          });
+        }
+      } catch (firestoreErr) { console.error("Firestore write error:", firestoreErr); }
     } catch (e) { console.error("API fetch error:", e); }
     setLoading(false);
     setAnimKey(k => k + 1);
-  }, [city]);
+  }, [city, user]);
 
-  const handleSearch = (newCity) => { setCity(newCity); fetchData(newCity); };
+  const handleSearch = (newCity) => { setUsingGeo(false); setCity(newCity); fetchData(newCity); };
 
-  useEffect(() => { fetchData(); const iv = setInterval(() => fetchData(), 300000); return () => clearInterval(iv); }, []);
+  /* ── Fetch by coordinates (geolocation) ── */
+  const fetchByCoords = useCallback(async (lat, lon) => {
+    setLoading(true);
+    try {
+      const [wRes, aRes, fRes] = await Promise.all([
+        fetch(WEATHER_COORD_URL(lat, lon)),
+        fetch(AIR_COORD_URL(lat, lon)),
+        fetch(FORECAST_COORD_URL(lat, lon)),
+      ]);
+      const w = await wRes.json(), a = await aRes.json(), f = await fRes.json();
+      if (w.main) { setPrevPressure(p => weatherData?.main?.pressure || p); setWeatherData(w); }
+      if (a.list?.[0]) setAirData(a.list[0].components);
+      if (f.list) setForecastData(f.list);
+      if (w.name) setCity(w.name + (w.sys?.country ? `,${w.sys.country}` : ""));
+      // Save search history to Firestore
+      try {
+        const pm = a.list?.[0]?.components?.pm2_5 || 0;
+        if (user?.uid) {
+          addDoc(collection(db, 'users', user.uid, 'searchHistory'), {
+            city: w.name || 'My Location', country: w.sys?.country || '',
+            lat, lon,
+            aqi: Math.round(calcAQIfromPM25(pm)), temp: w.main?.temp,
+            searchedAt: serverTimestamp()
+          });
+        }
+      } catch (firestoreErr) { console.error("Firestore write error:", firestoreErr); }
+      // AQI email alert — fires on every login (once per session)
+      try {
+        const computedAqi = Math.round(calcAQIfromPM25(a.list?.[0]?.components?.pm2_5 || 0));
+        if (user?.uid && user?.email && computedAqi > 80 && !alertSentRef.current) {
+          alertSentRef.current = true; // mark sent for this session
+          const AQI_LABELS = [
+            { min: 301, label: "Hazardous" },
+            { min: 201, label: "Very Unhealthy" },
+            { min: 151, label: "Unhealthy" },
+            { min: 101, label: "Unhealthy for Sensitive Groups" },
+            { min: 51, label: "Moderate" },
+            { min: 0, label: "Good" },
+          ];
+          const aqiLabel = AQI_LABELS.find(s => computedAqi >= s.min)?.label || "Moderate";
+          const alertRes = await fetch('/api/alert', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              toEmail: user.email,
+              userName: user.displayName || '',
+              city: `${w.name || 'Your Location'}, ${w.sys?.country || ''}`,
+              aqi: computedAqi,
+              aqiLabel,
+              pm25: a.list?.[0]?.components?.pm2_5 ?? null,
+              temp: w.main?.temp != null ? Math.round(w.main.temp) : null,
+              humidity: w.main?.humidity ?? null,
+              wind: w.wind?.speed ?? null,
+            }),
+          });
+          if (alertRes.ok) console.log('✅ AQI alert email sent on login to', user.email);
+        }
+      } catch (alertErr) { console.error('AQI alert error:', alertErr); }
+    } catch (e) { console.error("Coord fetch error:", e); }
+    setLoading(false);
+    setAnimKey(k => k + 1);
+  }, [user, alertSentRef]);
+
+  /* ── Request browser geolocation ── */
+  const handleLocate = useCallback(() => {
+    if (!navigator.geolocation) { alert("Geolocation is not supported by your browser."); return; }
+    setIsLocating(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setUsingGeo(true);
+        setIsLocating(false);
+        fetchByCoords(pos.coords.latitude, pos.coords.longitude);
+      },
+      (err) => {
+        setIsLocating(false);
+        console.warn("Geolocation error:", err.message);
+        alert("Could not get your location. Please allow location access or search manually.");
+      },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 }
+    );
+  }, [fetchByCoords]);
+
+  /* ── Auto-detect location on first load, fallback to default city ── */
+  useEffect(() => {
+    if (navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          setUsingGeo(true);
+          fetchByCoords(pos.coords.latitude, pos.coords.longitude);
+        },
+        () => { fetchData(); },  // denied → fallback to default city
+        { enableHighAccuracy: true, timeout: 8000, maximumAge: 60000 }
+      );
+    } else {
+      fetchData();
+    }
+    const iv = setInterval(() => {
+      if (usingGeo && navigator.geolocation) {
+        navigator.geolocation.getCurrentPosition(
+          (pos) => fetchByCoords(pos.coords.latitude, pos.coords.longitude),
+          () => fetchData()
+        );
+      } else {
+        fetchData();
+      }
+    }, 300000);
+    return () => clearInterval(iv);
+  }, []);
   useEffect(() => { const t = setInterval(() => setTime(new Date()), 1000); return () => clearInterval(t); }, []);
 
   const pm25 = airData?.pm2_5 || 0;
@@ -1002,7 +1150,7 @@ function BreatheAIDashboard() {
       <div style={{ position: "fixed", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", background: "#050810", fontFamily: "'DM Sans',sans-serif" }}>
         <BackgroundScene bgType={bgType} />
         <div style={{ position: "relative", zIndex: 10, width: "min(96vw, 1280px)", height: "min(94vh, 820px)", background: "rgba(10,14,26,0.72)", backdropFilter: "blur(24px)", WebkitBackdropFilter: "blur(24px)", border: "1px solid rgba(255,255,255,0.10)", borderRadius: 24, boxShadow: "inset 0 1px 0 rgba(255,255,255,0.06), 0 40px 80px rgba(0,0,0,0.5)", display: "grid", gridTemplateRows: "56px 1fr", overflow: "hidden" }}>
-          <Header time={time} view={view} setView={setView} alertsOpen={alertsOpen} setAlertsOpen={setAlertsOpen} city={`${cityName}, ${country}`} onSearch={handleSearch} />
+          <Header time={time} view={view} setView={setView} alertsOpen={alertsOpen} setAlertsOpen={setAlertsOpen} city={`${cityName}, ${country}`} onSearch={handleSearch} user={user} onLogout={logout} onLocate={handleLocate} isLocating={isLocating} />
           <AlertsPanel open={alertsOpen} airData={airData} />
 
           {loading ? (
@@ -1084,6 +1232,27 @@ function BreatheAIDashboard() {
           )}
         </div>
       </div>
+      <Chatbot context={{
+        city: `${cityName}, ${country}`,
+        aqi: computedAQI,
+        aqiLabel: condInfo?.condition || "",
+        condition: condInfo?.subtitle || "",
+        temp: weatherData?.main?.temp != null ? Math.round(weatherData.main.temp) : null,
+        feelsLike: weatherData?.main?.feels_like != null ? Math.round(weatherData.main.feels_like) : null,
+        humidity: weatherData?.main?.humidity ?? null,
+        pressure: weatherData?.main?.pressure ?? null,
+        wind: weatherData?.wind?.speed ?? null,
+        visibility: weatherData?.visibility ?? null,
+        weather: weatherData?.weather?.[0]?.description ?? null,
+        pm25: airData?.pm2_5 ?? null,
+        pm10: airData?.pm10 ?? null,
+        no2: airData?.no2 ?? null,
+        so2: airData?.so2 ?? null,
+        co: airData?.co ?? null,
+        o3: airData?.o3 ?? null,
+        nh3: airData?.nh3 ?? null,
+        dewPoint: weatherData ? calcDewPoint(weatherData.main?.temp, weatherData.main?.humidity) : null,
+      }} />
     </>
   );
 }
